@@ -15,7 +15,7 @@ jobs:
           distribution: temurin
           java-version: '21'
       - uses: gradle/actions/setup-gradle@v6
-      - run: git apply ../botones-notificacion.patch
+      - run: git apply "../$(ls .. | grep '^pixelplayer-.*patch$' | sort -V | tail -1)"
         working-directory: app-src
       - run: sed -i '/^        release {$/a applicationIdSuffix = ".mod"' app/build.gradle.kts
         working-directory: app-src
