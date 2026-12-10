@@ -17,9 +17,11 @@ jobs:
       - uses: gradle/actions/setup-gradle@v6
       - run: git apply ../botones-notificacion.patch
         working-directory: app-src
-      - run: ./gradlew :app:assembleDebug
+      - run: sed -i '/^        release {$/a applicationIdSuffix = ".mod"' app/build.gradle.kts
+        working-directory: app-src
+      - run: ./gradlew :app:assembleRelease
         working-directory: app-src
       - uses: actions/upload-artifact@v7
         with:
           name: apk
-          path: app-src/app/build/outputs/apk/debug/*arm64-v8a*.apk
+          path: app-src/app/build/outputs/apk/release/*arm64-v8a*.apk
