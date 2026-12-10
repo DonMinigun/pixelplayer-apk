@@ -19,6 +19,15 @@ jobs:
         working-directory: app-src
       - run: sed -i '/^        release {$/a applicationIdSuffix = ".mod"' app/build.gradle.kts
         working-directory: app-src
+      - name: Firma
+        working-directory: app-src
+        env:
+          KEY_PASS: ${{ secrets.KEY_PASS }}
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+        run: |
+          test -n "$KEY_PASS" && test -n "$KEYSTORE_B64"
+          echo "$KEYSTORE_B64" | base64 -d > vz-pixelplay.jks
+          printf 'storePassword=%s\nkeyPassword=%s\nkeyAlias=pixelmod\n' "$KEY_PASS" "$KEY_PASS" > keystore.properties
       - run: ./gradlew :app:assembleRelease
         working-directory: app-src
       - uses: actions/upload-artifact@v7
