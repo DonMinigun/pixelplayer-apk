@@ -1,0 +1,25 @@
+name: APK
+on: workflow_dispatch
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6
+        with:
+          repository: theovilardo/PixelPlayer
+          ref: 0.7.5-beta
+          path: app-src
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v6
+      - run: git apply ../botones-notificacion.patch
+        working-directory: app-src
+      - run: ./gradlew :app:assembleDebug
+        working-directory: app-src
+      - uses: actions/upload-artifact@v7
+        with:
+          name: apk
+          path: app-src/app/build/outputs/apk/debug/*arm64-v8a*.apk
