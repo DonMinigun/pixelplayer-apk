@@ -1,0 +1,1700 @@
+diff -ruN a/app/build.gradle.kts b/app/build.gradle.kts
+--- a/app/build.gradle.kts	2026-12-10 06:20:21.921117920 +0000
++++ b/app/build.gradle.kts	2026-12-12 18:06:33.316761971 +0000
+@@ -194,6 +194,7 @@
+ }
+ 
+ dependencies {
++    implementation("io.github.kyant0:backdrop:1.0.6")
+     // Core & Optimization
+     coreLibraryDesugaring(libs.desugar.jdk.libs)
+     implementation(libs.androidx.profileinstaller)
+diff -ruN a/app/src/main/java/com/theveloper/pixelplay/MainActivity.kt b/app/src/main/java/com/theveloper/pixelplay/MainActivity.kt
+--- a/app/src/main/java/com/theveloper/pixelplay/MainActivity.kt	2026-12-10 06:20:21.926836681 +0000
++++ b/app/src/main/java/com/theveloper/pixelplay/MainActivity.kt	2026-12-12 18:06:33.328139887 +0000
+@@ -1,5 +1,14 @@
+ package com.theveloper.pixelplay
+ 
++import com.theveloper.pixelplay.presentation.components.LocalGlassMenu
++import com.theveloper.pixelplay.presentation.components.LocalGlassButtons
++import com.theveloper.pixelplay.presentation.components.GlassMenuOverlay
++import com.theveloper.pixelplay.ui.theme.appColorFromName
++import com.kyant.backdrop.backdrops.layerBackdrop
++import com.kyant.backdrop.backdrops.rememberLayerBackdrop
++import androidx.compose.ui.graphics.Color
++import com.theveloper.pixelplay.presentation.components.LocalGlassBackdrop
++import com.theveloper.pixelplay.presentation.components.glassSurface
+ import com.theveloper.pixelplay.presentation.navigation.navigateSafely
+ 
+ // import androidx.compose.ui.platform.LocalView // No longer needed for this
+@@ -289,7 +298,22 @@
+             }
+ 
+             CompositionLocalProvider(LocalShowScrollbar provides showScrollbar) {
++                val albumBackground by remember { playerViewModel.albumBackgroundEnabled }
++                    .collectAsStateWithLifecycle(false)
++                val albumScheme by playerViewModel.currentAlbumArtColorSchemePair.collectAsStateWithLifecycle()
++                val intensity by remember { playerViewModel.glassIntensity }
++                    .collectAsStateWithLifecycle(0.6f)
++                val appColorName by remember { playerViewModel.appColorName }
++                    .collectAsStateWithLifecycle("none")
++                val glass by remember { playerViewModel.liquidGlassEnabled }
++                    .collectAsStateWithLifecycle(false)
++                val playerState by playerViewModel.stablePlayerState.collectAsStateWithLifecycle()
+                 PixelPlayTheme(
++                    appColor = appColorFromName(appColorName),
++                    glass = glass,
++                    glassIntensity = intensity,
++                    glassArtUri = playerState.currentSong?.albumArtUriString,
++                    colorSchemePairOverride = if (albumBackground) albumScheme else null,
+                     darkTheme = useDarkTheme
+                 ) {
+                     var contentVisible by remember { mutableStateOf(false) }
+@@ -795,6 +819,23 @@
+                 }
+         ) {
+ 
++                val glassBase = MaterialTheme.colorScheme.background.copy(alpha = 1f)
++                val layer = rememberLayerBackdrop {
++                    drawRect(glassBase)
++                    drawContent()
++                }
++                val glassOn by remember { playerViewModel.liquidGlassEnabled }
++                    .collectAsStateWithLifecycle(false)
++                val glassBackdrop = if (glassOn) layer else null
++                val glassMenuOn by remember { playerViewModel.glassMenuEnabled }
++                    .collectAsStateWithLifecycle(true)
++                val glassButtonsOn by remember { playerViewModel.glassButtonsEnabled }
++                    .collectAsStateWithLifecycle(false)
++                CompositionLocalProvider(
++                    LocalGlassBackdrop provides glassBackdrop,
++                    LocalGlassMenu provides glassMenuOn,
++                    LocalGlassButtons provides glassButtonsOn
++                ) {
+                 Scaffold(
+                 modifier = Modifier.fillMaxSize(),
+                 bottomBar = {
+@@ -891,8 +932,12 @@
+                                         shape = navBarShapeCache.get(this, topDp.toPx(), bottomDp.toPx(), useSmoothCorners)
+                                         clip = true
+                                         shadowElevation = navBarElevationPx
+-                                    },
+-                                color = NavigationBarDefaults.containerColor
++                                    }
++                                    .then(
++                                        if (glassBackdrop != null) Modifier.glassSurface(glassBackdrop, RoundedCornerShape(percent = 50), glassBase)
++                                        else Modifier
++                                    ),
++                                color = if (glassBackdrop != null) Color.Transparent else NavigationBarDefaults.containerColor
+                             ) {
+                                 PlayerInternalNavigationBar(
+                                     navController = navController,
+@@ -964,6 +1009,7 @@
+                                     }
+                                 }
+                         ) {
++                            Box(if (glassBackdrop != null) Modifier.layerBackdrop(glassBackdrop) else Modifier) {
+                             AppNavigation(
+                                 playerViewModel = playerViewModel,
+                                 navController = navController,
+@@ -972,6 +1018,7 @@
+                                 onSearchBarActiveChange = { isSearchBarActive = it },
+                                 onOpenSidebar = { scope.launch { drawerState.open() } }
+                             )
++                            }
+                         }
+ 
+                         val isExpandedOrExpanding by remember {
+@@ -1060,6 +1107,8 @@
+                         }
+                     }
+                 }
++                    GlassMenuOverlay(glassBackdrop)
++                }
+             }
+         }
+ 
+diff -ruN a/app/src/main/java/com/theveloper/pixelplay/data/preferences/UserPreferencesRepository.kt b/app/src/main/java/com/theveloper/pixelplay/data/preferences/UserPreferencesRepository.kt
+--- a/app/src/main/java/com/theveloper/pixelplay/data/preferences/UserPreferencesRepository.kt	2026-12-10 06:20:21.971656541 +0000
++++ b/app/src/main/java/com/theveloper/pixelplay/data/preferences/UserPreferencesRepository.kt	2026-12-12 18:06:33.331853058 +0000
+@@ -137,6 +137,18 @@
+         val FOLDERS_SOURCE = stringPreferencesKey("folders_source")
+         val FOLDER_BACK_GESTURE_NAVIGATION = booleanPreferencesKey("folder_back_gesture_navigation")
+         val USE_SMOOTH_CORNERS = booleanPreferencesKey("use_smooth_corners")
++        val NOTIFICATION_BUTTON_1 = stringPreferencesKey("notification_button_1")
++        val NOTIFICATION_BUTTON_2 = stringPreferencesKey("notification_button_2")
++        val ALBUM_BACKGROUND = booleanPreferencesKey("album_background_enabled")
++        val GLASS_BUTTONS = booleanPreferencesKey("glass_buttons")
++        val APP_COLOR = stringPreferencesKey("app_color")
++        val BIT_PERFECT = booleanPreferencesKey("bit_perfect_enabled")
++        val GLASS_MENU = booleanPreferencesKey("glass_menu_enabled")
++        val QUEUE_LOCKED = booleanPreferencesKey("queue_locked")
++        val PLAYER_VIEW = stringPreferencesKey("player_view_mode")
++        val INLINE_LYRICS = booleanPreferencesKey("inline_lyrics_enabled")
++        val GLASS_INTENSITY = floatPreferencesKey("glass_intensity")
++        val LIQUID_GLASS = booleanPreferencesKey("liquid_glass_enabled")
+         val KEEP_PLAYING_IN_BACKGROUND = booleanPreferencesKey("keep_playing_in_background")
+         val IS_CROSSFADE_ENABLED = booleanPreferencesKey("is_crossfade_enabled")
+         val HI_FI_MODE_ENABLED = booleanPreferencesKey("hi_fi_mode_enabled")
+@@ -348,6 +360,90 @@
+         dataStore.edit { it[PreferencesKeys.HI_FI_MODE_ENABLED] = enabled }
+     }
+ 
++    val notificationButton1Flow: Flow<String> =
++        pref { it[PreferencesKeys.NOTIFICATION_BUTTON_1] ?: "like" }
++
++    val notificationButton2Flow: Flow<String> =
++        pref { it[PreferencesKeys.NOTIFICATION_BUTTON_2] ?: "close" }
++
++    suspend fun setNotificationButton(slot: Int, button: String) {
++        val key = if (slot == 1) PreferencesKeys.NOTIFICATION_BUTTON_1 else PreferencesKeys.NOTIFICATION_BUTTON_2
++        dataStore.edit { it[key] = button }
++    }
++
++    val albumBackgroundFlow: Flow<Boolean> =
++        pref { it[PreferencesKeys.ALBUM_BACKGROUND] ?: false }
++
++    suspend fun setAlbumBackground(enabled: Boolean) {
++        dataStore.edit {
++            it[PreferencesKeys.ALBUM_BACKGROUND] = enabled
++            if (enabled) it[PreferencesKeys.APP_COLOR] = "none"
++        }
++    }
++
++    val glassButtonsFlow: Flow<Boolean> =
++        pref { it[PreferencesKeys.GLASS_BUTTONS] ?: false }
++
++    suspend fun setGlassButtons(enabled: Boolean) {
++        dataStore.edit { it[PreferencesKeys.GLASS_BUTTONS] = enabled }
++    }
++
++    val appColorFlow: Flow<String> =
++        pref { it[PreferencesKeys.APP_COLOR] ?: "none" }
++
++    suspend fun setAppColor(name: String) {
++        dataStore.edit { it[PreferencesKeys.APP_COLOR] = name }
++    }
++
++    val glassMenuFlow: Flow<Boolean> =
++        pref { it[PreferencesKeys.GLASS_MENU] ?: true }
++
++    suspend fun setGlassMenu(enabled: Boolean) {
++        dataStore.edit { it[PreferencesKeys.GLASS_MENU] = enabled }
++    }
++
++    val queueLockedFlow: Flow<Boolean> =
++        pref { it[PreferencesKeys.QUEUE_LOCKED] ?: false }
++
++    suspend fun setQueueLocked(enabled: Boolean) {
++        dataStore.edit { it[PreferencesKeys.QUEUE_LOCKED] = enabled }
++    }
++
++    val bitPerfectFlow: Flow<Boolean> =
++        pref { it[PreferencesKeys.BIT_PERFECT] ?: false }
++
++    suspend fun setBitPerfect(enabled: Boolean) {
++        dataStore.edit { it[PreferencesKeys.BIT_PERFECT] = enabled }
++    }
++
++    val playerViewFlow: Flow<String> =
++        pref { it[PreferencesKeys.PLAYER_VIEW] ?: "classic" }
++
++    suspend fun setPlayerView(mode: String) {
++        dataStore.edit { it[PreferencesKeys.PLAYER_VIEW] = mode }
++    }
++
++    val inlineLyricsFlow: Flow<Boolean> =
++        pref { it[PreferencesKeys.INLINE_LYRICS] ?: false }
++
++    suspend fun setInlineLyrics(enabled: Boolean) {
++        dataStore.edit { it[PreferencesKeys.INLINE_LYRICS] = enabled }
++    }
++
++    val glassIntensityFlow: Flow<Float> =
++        pref { it[PreferencesKeys.GLASS_INTENSITY] ?: 0.6f }
++
++    suspend fun setGlassIntensity(value: Float) {
++        dataStore.edit { it[PreferencesKeys.GLASS_INTENSITY] = value }
++    }
++
++    val liquidGlassFlow: Flow<Boolean> =
++        pref { it[PreferencesKeys.LIQUID_GLASS] ?: true }
++
++    suspend fun setLiquidGlass(enabled: Boolean) {
++        dataStore.edit { it[PreferencesKeys.LIQUID_GLASS] = enabled }
++    }
++
+     val keepPlayingInBackgroundFlow: Flow<Boolean> =
+         pref { it[PreferencesKeys.KEEP_PLAYING_IN_BACKGROUND] ?: true }
+ 
+diff -ruN a/app/src/main/java/com/theveloper/pixelplay/data/repository/LyricsRepositoryImpl.kt b/app/src/main/java/com/theveloper/pixelplay/data/repository/LyricsRepositoryImpl.kt
+--- a/app/src/main/java/com/theveloper/pixelplay/data/repository/LyricsRepositoryImpl.kt	2026-12-10 06:20:21.972388906 +0000
++++ b/app/src/main/java/com/theveloper/pixelplay/data/repository/LyricsRepositoryImpl.kt	2026-12-12 18:06:33.332140407 +0000
+@@ -1014,8 +1014,8 @@
+                     }
+                 }
+ 
+-                val cleanArtist = song.displayArtist.replace(Regex("[^a-zA-Z0-9]"), "_")
+-                val cleanTitle = song.title.replace(Regex("[^a-zA-Z0-9]"), "_")
++                val cleanArtist = song.displayArtist.replace(Regex("[^\\p{L}\\p{N}]"), "_")
++                val cleanTitle = song.title.replace(Regex("[^\\p{L}\\p{N}]"), "_")
+ 
+                 for (extension in LyricsImportSecurity.supportedFileExtensions()) {
+                     val alternativeLyricsFile = File(directory, "${cleanArtist}_${cleanTitle}.$extension")
+@@ -1613,8 +1613,8 @@
+                                 
+                                 // Strategy 2: Artist - Title
+                                 if (foundFile == null) {
+-                                    val cleanArtist = song.displayArtist.replace(Regex("[^a-zA-Z0-9]"), "_")
+-                                    val cleanTitle = song.title.replace(Regex("[^a-zA-Z0-9]"), "_")
++                                    val cleanArtist = song.displayArtist.replace(Regex("[^\\p{L}\\p{N}]"), "_")
++                                    val cleanTitle = song.title.replace(Regex("[^\\p{L}\\p{N}]"), "_")
+                                     for (extension in LyricsImportSecurity.supportedFileExtensions()) {
+                                         val altMatch = File(directory, "${cleanArtist}_${cleanTitle}.$extension")
+                                         if (altMatch.exists() && altMatch.canRead()) {
+diff -ruN a/app/src/main/java/com/theveloper/pixelplay/data/service/MusicService.kt b/app/src/main/java/com/theveloper/pixelplay/data/service/MusicService.kt
+--- a/app/src/main/java/com/theveloper/pixelplay/data/service/MusicService.kt	2026-12-10 06:20:21.973508046 +0000
++++ b/app/src/main/java/com/theveloper/pixelplay/data/service/MusicService.kt	2026-12-12 18:06:33.332308143 +0000
+@@ -184,6 +184,8 @@
+     private val controllerLastBrowsedParent = mutableMapOf<String, String>()
+     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+     private var keepPlayingInBackground = true
++    private var notificationButton1 = "like"
++    private var notificationButton2 = "close"
+     private var isManualShuffleEnabled = false
+     private var persistentShuffleEnabled = false
+     // Holds the previous main-thread UncaughtExceptionHandler so we can restore it in onDestroy.
+@@ -472,13 +474,33 @@
+         }
+ 
+         serviceScope.launch {
++            userPreferencesRepository.notificationButton1Flow.collect { button ->
++                notificationButton1 = button
++                mediaSession?.let { refreshMediaSessionUi(it) }
++            }
++        }
++        serviceScope.launch {
++            userPreferencesRepository.notificationButton2Flow.collect { button ->
++                notificationButton2 = button
++                mediaSession?.let { refreshMediaSessionUi(it) }
++            }
++        }
++
++        serviceScope.launch {
+             userPreferencesRepository.keepPlayingInBackgroundFlow.collect { enabled ->
+                 keepPlayingInBackground = enabled
+             }
+         }
+ 
+         serviceScope.launch {
+-            userPreferencesRepository.hiFiModeEnabledFlow.collect { enabled ->
++            // Bit-perfect needs the plain PCM format, so it wins over float Hi-Fi.
++            kotlinx.coroutines.flow.combine(
++                userPreferencesRepository.hiFiModeEnabledFlow,
++                userPreferencesRepository.bitPerfectFlow
++            ) { hiFi, bitPerfect ->
++                com.theveloper.pixelplay.data.service.player.BitPerfectController.setEnabled(applicationContext, bitPerfect)
++                hiFi && !bitPerfect
++            }.collect { enabled ->
+                 engine.setHiFiMode(enabled)
+             }
+         }
+@@ -2715,6 +2737,10 @@
+             append(isManualShuffleEnabled)
+             append('|')
+             append(player.repeatMode)
++            append('|')
++            append(notificationButton1)
++            append('|')
++            append(notificationButton2)
+         }
+     }
+ 
+@@ -2768,7 +2794,15 @@
+         // SLOT_BACK/SLOT_FORWARD buttons are present, Media3 strips the legacy
+         // ACTION_SKIP_TO_PREVIOUS/NEXT flags from PlaybackStateCompat, which causes some
+         // OEM compact system players (including ColorOS Control Center) to gray out skip.
+-        return listOf(likeButton, closeButton, shuffleButton, repeatButton)
++        val buttons = linkedMapOf(
++            "like" to likeButton,
++            "close" to closeButton,
++            "shuffle" to shuffleButton,
++            "repeat" to repeatButton
++        )
++        // The system shows the first two; if both match, the next default fills in.
++        val chosen = listOf(notificationButton1, notificationButton2)
++        return (chosen + buttons.keys).distinct().mapNotNull { buttons[it] }
+     }
+ 
+     // ------------------------
+diff -ruN a/app/src/main/java/com/theveloper/pixelplay/data/service/player/BitPerfectController.kt b/app/src/main/java/com/theveloper/pixelplay/data/service/player/BitPerfectController.kt
+--- a/app/src/main/java/com/theveloper/pixelplay/data/service/player/BitPerfectController.kt	1970-01-01 00:00:00.000000000 +0000
++++ b/app/src/main/java/com/theveloper/pixelplay/data/service/player/BitPerfectController.kt	2026-12-12 18:06:33.332720925 +0000
+@@ -0,0 +1,97 @@
++package com.theveloper.pixelplay.data.service.player
++
++import android.content.Context
++import android.media.AudioAttributes
++import android.media.AudioDeviceInfo
++import android.media.AudioFormat
++import android.media.AudioManager
++import android.media.AudioMixerAttributes
++import android.os.Build
++import androidx.media3.common.Format
++import kotlinx.coroutines.flow.MutableStateFlow
++import kotlinx.coroutines.flow.StateFlow
++import timber.log.Timber
++
++/**
++ * Asks Android 14+ for the BIT_PERFECT mixer on a USB DAC, matching the format of each track.
++ * Android only applies it when the playback format equals the mixer format.
++ */
++object BitPerfectController {
++    private val _status = MutableStateFlow("")
++    val status: StateFlow<String> = _status
++
++    @Volatile var enabled = false
++        private set
++    @Volatile private var appContext: Context? = null
++    private val attributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build()
++
++    fun setEnabled(context: Context, value: Boolean) {
++        appContext = context.applicationContext
++        enabled = value
++        if (Build.VERSION.SDK_INT < 34) {
++            _status.value = if (value) "Requiere Android 14 o superior" else ""
++            return
++        }
++        if (value) {
++            _status.value = "Activado. Reproduce una canción con el DAC USB conectado"
++        } else {
++            clear()
++            _status.value = ""
++        }
++    }
++
++    private fun usbDevice(audio: AudioManager): AudioDeviceInfo? =
++        audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull {
++            it.type == AudioDeviceInfo.TYPE_USB_DEVICE || it.type == AudioDeviceInfo.TYPE_USB_HEADSET
++        }
++
++    private fun clear() {
++        val ctx = appContext ?: return
++        if (Build.VERSION.SDK_INT < 34) return
++        runCatching {
++            val audio = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
++            usbDevice(audio)?.let { audio.clearPreferredMixerAttributes(attributes, it) }
++        }.onFailure { Timber.tag("BitPerfect").w(it, "clear failed") }
++    }
++
++    /** Called before the audio sink configures a new track. */
++    fun onTrackFormat(format: Format) {
++        val ctx = appContext ?: return
++        if (!enabled || Build.VERSION.SDK_INT < 34) return
++        runCatching {
++            val audio = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
++            val device = usbDevice(audio)
++            if (device == null) {
++                _status.value = "No hay un DAC USB conectado"
++                return
++            }
++            val mask = when (format.channelCount) {
++                1 -> AudioFormat.CHANNEL_OUT_MONO
++                2 -> AudioFormat.CHANNEL_OUT_STEREO
++                else -> 0
++            }
++            val label = "${format.sampleRate / 1000.0} kHz, encoding ${format.pcmEncoding}"
++            val supported = audio.getSupportedMixerAttributes(device)
++                .filter { it.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT }
++            if (supported.isEmpty()) {
++                _status.value = "Este DAC o este teléfono no ofrece modo bit-perfect"
++                return
++            }
++            val match = supported.firstOrNull {
++                it.format.sampleRate == format.sampleRate &&
++                    it.format.encoding == format.pcmEncoding &&
++                    it.format.channelMask == mask
++            }
++            if (match == null) {
++                audio.clearPreferredMixerAttributes(attributes, device)
++                _status.value = "El DAC no acepta bit-perfect para $label"
++                return
++            }
++            val ok = audio.setPreferredMixerAttributes(attributes, device, match)
++            _status.value = if (ok) "Bit-perfect solicitado: $label" else "Android rechazó el modo bit-perfect"
++        }.onFailure {
++            Timber.tag("BitPerfect").w(it, "setPreferredMixerAttributes failed")
++            _status.value = "Error al activar bit-perfect"
++        }
++    }
++}
+diff -ruN a/app/src/main/java/com/theveloper/pixelplay/data/service/player/DualPlayerEngine.kt b/app/src/main/java/com/theveloper/pixelplay/data/service/player/DualPlayerEngine.kt
+--- a/app/src/main/java/com/theveloper/pixelplay/data/service/player/DualPlayerEngine.kt	2026-12-10 06:20:21.975031240 +0000
++++ b/app/src/main/java/com/theveloper/pixelplay/data/service/player/DualPlayerEngine.kt	2026-12-12 18:06:33.332644600 +0000
+@@ -1044,7 +1044,7 @@
+                 enableFloatOutput: Boolean,
+                 enableAudioOutputPlaybackParams: Boolean
+             ): AudioSink {
+-                return DefaultAudioSink.Builder(context)
++                val sink = DefaultAudioSink.Builder(context)
+                     .setEnableFloatOutput(hiFiModeEnabled)
+                     .setEnableAudioOutputPlaybackParameters(enableAudioOutputPlaybackParams)
+                     .setAudioProcessorChain(
+@@ -1054,6 +1054,12 @@
+                         )
+                     )
+                     .build()
++                return object : androidx.media3.exoplayer.audio.ForwardingAudioSink(sink) {
++                    override fun configure(inputFormat: Format, specifiedBufferSize: Int, outputChannels: IntArray?) {
++                        BitPerfectController.onTrackFormat(inputFormat)
++                        super.configure(inputFormat, specifiedBufferSize, outputChannels)
++                    }
++                }
+             }
+ 
+             override fun buildVideoRenderers(
+diff -ruN a/app/src/main/java/com/theveloper/pixelplay/presentation/components/GlassMenuHost.kt b/app/src/main/java/com/theveloper/pixelplay/presentation/components/GlassMenuHost.kt
+--- a/app/src/main/java/com/theveloper/pixelplay/presentation/components/GlassMenuHost.kt	1970-01-01 00:00:00.000000000 +0000
++++ b/app/src/main/java/com/theveloper/pixelplay/presentation/components/GlassMenuHost.kt	2026-12-12 18:06:33.335682303 +0000
+@@ -0,0 +1,110 @@
++package com.theveloper.pixelplay.presentation.components
++
++import androidx.activity.compose.BackHandler
++import androidx.compose.foundation.clickable
++import androidx.compose.foundation.interaction.MutableInteractionSource
++import androidx.compose.foundation.layout.*
++import androidx.compose.foundation.rememberScrollState
++import androidx.compose.foundation.shape.RoundedCornerShape
++import androidx.compose.foundation.verticalScroll
++import androidx.compose.material.icons.Icons
++import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
++import androidx.compose.material.icons.rounded.*
++import androidx.compose.material3.*
++import androidx.compose.runtime.*
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.graphics.Color
++import androidx.compose.ui.graphics.vector.ImageVector
++import androidx.compose.ui.res.stringResource
++import androidx.compose.ui.text.style.TextOverflow
++import androidx.compose.ui.unit.dp
++import com.kyant.backdrop.backdrops.LayerBackdrop
++import com.theveloper.pixelplay.R
++import com.theveloper.pixelplay.data.model.Song
++
++class GlassMenuRequest(
++    val song: Song,
++    val isFavorite: Boolean,
++    val onDismiss: () -> Unit,
++    val onPlay: () -> Unit,
++    val onFavorite: () -> Unit,
++    val onShare: () -> Unit,
++    val onQueue: () -> Unit,
++    val onNext: () -> Unit,
++    val onPlaylist: () -> Unit,
++    val onAlbum: () -> Unit,
++    val onArtist: () -> Unit,
++    val onMore: () -> Unit
++)
++
++/** Lets the song sheet hand its menu to an overlay drawn in the main window, where the glass can see the screen. */
++object GlassMenuHost {
++    var request by mutableStateOf<GlassMenuRequest?>(null)
++}
++
++@Composable
++fun GlassMenuOverlay(backdrop: LayerBackdrop?) {
++    val r = GlassMenuHost.request ?: return
++    if (backdrop == null) return
++    BackHandler { r.onDismiss() }
++    Box(Modifier.fillMaxSize()) {
++        Box(
++            Modifier.fillMaxSize().clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { r.onDismiss() }
++        )
++        val shape = RoundedCornerShape(32.dp)
++        Column(
++            Modifier
++                .align(Alignment.Center)
++                .padding(horizontal = 24.dp)
++                .widthIn(max = 340.dp)
++                .fillMaxWidth()
++                .heightIn(max = 560.dp)
++                .glassSurface(backdrop, shape, Color.Black)
++                .verticalScroll(rememberScrollState())
++                .padding(vertical = 12.dp)
++        ) {
++            @Composable
++            fun Quick(icon: ImageVector, label: String, onClick: () -> Unit, modifier: Modifier) {
++                Column(
++                    modifier.clickable { onClick(); r.onDismiss() }.padding(vertical = 12.dp),
++                    horizontalAlignment = Alignment.CenterHorizontally
++                ) {
++                    Icon(icon, null, tint = Color.White, modifier = Modifier.size(30.dp))
++                    Spacer(Modifier.height(6.dp))
++                    Text(label, color = Color.White, style = MaterialTheme.typography.titleSmall)
++                }
++            }
++            @Composable
++            fun Item(icon: ImageVector, label: String, sub: String? = null, close: Boolean = true, onClick: () -> Unit) {
++                Row(
++                    Modifier.fillMaxWidth().clickable { onClick(); if (close) r.onDismiss() }.padding(horizontal = 24.dp, vertical = 14.dp),
++                    verticalAlignment = Alignment.CenterVertically
++                ) {
++                    Icon(icon, null, tint = Color.White)
++                    Spacer(Modifier.width(18.dp))
++                    Column {
++                        Text(label, color = Color.White, style = MaterialTheme.typography.titleMedium)
++                        if (sub != null) Text(sub, color = Color.White.copy(alpha = 0.75f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
++                    }
++                }
++            }
++            @Composable
++            fun Divider() = HorizontalDivider(Modifier.padding(horizontal = 24.dp), color = Color.White.copy(alpha = 0.2f))
++            Row(Modifier.fillMaxWidth()) {
++                Quick(if (r.isFavorite) Icons.Rounded.Star else Icons.Rounded.StarOutline, stringResource(R.string.glass_menu_favorite), r.onFavorite, Modifier.weight(1f))
++                Quick(Icons.Rounded.Share, stringResource(R.string.glass_menu_share), r.onShare, Modifier.weight(1f))
++            }
++            Divider()
++            Item(Icons.Rounded.PlayArrow, stringResource(R.string.glass_menu_play), onClick = r.onPlay)
++            Item(Icons.Rounded.QueueMusic, stringResource(R.string.glass_menu_add_queue), onClick = r.onQueue)
++            Item(Icons.Rounded.SkipNext, stringResource(R.string.glass_menu_play_next), onClick = r.onNext)
++            Item(Icons.AutoMirrored.Rounded.PlaylistAdd, stringResource(R.string.glass_menu_add_playlist), onClick = r.onPlaylist)
++            Divider()
++            Item(Icons.Rounded.Album, stringResource(R.string.glass_menu_go_album), r.song.album, onClick = r.onAlbum)
++            Item(Icons.Rounded.Person, stringResource(R.string.glass_menu_go_artist), r.song.displayArtist, onClick = r.onArtist)
++            Divider()
++            Item(Icons.Rounded.Info, stringResource(R.string.glass_menu_more), close = false, onClick = r.onMore)
++        }
++    }
++}
+diff -ruN a/app/src/main/java/com/theveloper/pixelplay/presentation/components/GlassSurface.kt b/app/src/main/java/com/theveloper/pixelplay/presentation/components/GlassSurface.kt
+--- a/app/src/main/java/com/theveloper/pixelplay/presentation/components/GlassSurface.kt	1970-01-01 00:00:00.000000000 +0000
++++ b/app/src/main/java/com/theveloper/pixelplay/presentation/components/GlassSurface.kt	2026-12-12 18:06:33.335650207 +0000
+@@ -0,0 +1,46 @@
++package com.theveloper.pixelplay.presentation.components
++
++import androidx.compose.material3.MaterialTheme
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.compositionLocalOf
++import androidx.compose.runtime.staticCompositionLocalOf
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.graphics.Color
++import androidx.compose.ui.graphics.Shape
++import androidx.compose.ui.unit.dp
++import com.kyant.backdrop.backdrops.LayerBackdrop
++import com.kyant.backdrop.drawBackdrop
++import com.kyant.backdrop.effects.blur
++import com.kyant.backdrop.effects.lens
++import com.kyant.backdrop.effects.vibrancy
++
++/** Screen content captured for the glass bars; null when glass is off. */
++val LocalGlassBackdrop = staticCompositionLocalOf<LayerBackdrop?> { null }
++
++/** Real glass: blurs and refracts what is behind. Light blur keeps it cheap. */
++fun Modifier.glassSurface(backdrop: LayerBackdrop, shape: Shape, tint: Color, small: Boolean = false): Modifier =
++    drawBackdrop(
++        backdrop = backdrop,
++        shape = { shape },
++        effects = {
++            vibrancy()
++            blur(6.dp.toPx())
++            lens((if (small) 6.dp else 16.dp).toPx(), (if (small) 12.dp else 32.dp).toPx())
++        },
++        onDrawSurface = { drawRect(tint.copy(alpha = 0.4f)) }
++    )
++
++val LocalGlassMenu = compositionLocalOf { false }
++val LocalGlassButtons = compositionLocalOf { false }
++
++@Composable
++fun Modifier.glassBtn(shape: Shape): Modifier {
++    val backdrop = LocalGlassBackdrop.current
++    return if (backdrop != null && LocalGlassButtons.current) {
++        glassSurface(backdrop, shape, MaterialTheme.colorScheme.surface.copy(alpha = 1f), small = true)
++    } else this
++}
++
++@Composable
++fun glassBtnColor(color: Color): Color =
++    if (LocalGlassBackdrop.current != null && LocalGlassButtons.current) Color.Transparent else color
+diff -ruN a/app/src/main/java/com/theveloper/pixelplay/presentation/components/LiquidGlass.kt b/app/src/main/java/com/theveloper/pixelplay/presentation/components/LiquidGlass.kt
+--- a/app/src/main/java/com/theveloper/pixelplay/presentation/components/LiquidGlass.kt	1970-01-01 00:00:00.000000000 +0000
++++ b/app/src/main/java/com/theveloper/pixelplay/presentation/components/LiquidGlass.kt	2026-12-12 18:06:33.335639215 +0000
+@@ -0,0 +1,37 @@
++package com.theveloper.pixelplay.presentation.components
++
++import androidx.compose.foundation.background
++import androidx.compose.foundation.border
++import androidx.compose.foundation.layout.Box
++import androidx.compose.foundation.layout.fillMaxSize
++import androidx.compose.foundation.shape.RoundedCornerShape
++import androidx.compose.runtime.Composable
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.draw.blur
++import androidx.compose.ui.draw.clip
++import androidx.compose.ui.graphics.Brush
++import androidx.compose.ui.graphics.Color
++import androidx.compose.ui.unit.Dp
++import androidx.compose.ui.unit.dp
++import coil.size.Size
++
++/** Frosted glass look: blurred album art, translucent tint and a lit edge. */
++@Composable
++internal fun LiquidGlassBackdrop(artUri: String?, tint: Color, cornerRadius: Dp, modifier: Modifier = Modifier, intensity: Float = 0.6f) {
++    val shape = RoundedCornerShape(cornerRadius)
++    Box(modifier.clip(shape)) {
++        SmartImage(
++            model = artUri,
++            contentDescription = null,
++            targetSize = Size(96, 96),
++            modifier = Modifier.fillMaxSize().blur((80 * intensity).dp)
++        )
++        Box(Modifier.fillMaxSize().background(tint.copy(alpha = (0.58f * (1.6f - intensity)).coerceIn(0f, 1f))))
++        Box(
++            Modifier
++                .fillMaxSize()
++                .background(Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.18f), Color.Transparent, Color.White.copy(alpha = 0.06f))))
++                .border(1.dp, Brush.linearGradient(listOf(Color.White.copy(alpha = 0.55f), Color.White.copy(alpha = 0.08f), Color.White.copy(alpha = 0.3f))), shape)
++        )
++    }
++}
+diff -ruN a/app/src/main/java/com/theveloper/pixelplay/presentation/components/SongInfoBottomSheet.kt b/app/src/main/java/com/theveloper/pixelplay/presentation/components/SongInfoBottomSheet.kt
+--- a/app/src/main/java/com/theveloper/pixelplay/presentation/components/SongInfoBottomSheet.kt	2026-12-10 06:20:21.982637655 +0000
++++ b/app/src/main/java/com/theveloper/pixelplay/presentation/components/SongInfoBottomSheet.kt	2026-12-12 18:06:33.334620910 +0000
+@@ -1,5 +1,6 @@
+ package com.theveloper.pixelplay.presentation.components
+ 
++import androidx.compose.runtime.DisposableEffect
+ import android.app.Activity
+ import android.content.ActivityNotFoundException
+ import android.content.Context
+@@ -155,6 +156,40 @@
+     val ringtoneFailedFormat = stringResource(R.string.song_info_ringtone_failed)
+     val shareChooserTitle = stringResource(R.string.song_info_share_chooser_title)
+     val errorShareSongFormat = stringResource(R.string.song_info_error_share_song)
++    val glassOn = LocalGlassMenu.current && LocalGlassBackdrop.current != null
++    var glassMore by remember(song.id) { mutableStateOf(false) }
++    if (glassOn && !glassMore) {
++        DisposableEffect(song.id, isFavorite) {
++            fun close() { GlassMenuHost.request = null; onDismiss() }
++            GlassMenuHost.request = GlassMenuRequest(
++                song = song,
++                isFavorite = isFavorite,
++                onDismiss = ::close,
++                onPlay = onPlaySong,
++                onFavorite = onToggleFavorite,
++                onShare = {
++                    try {
++                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
++                            type = "audio/*"
++                            putExtra(Intent.EXTRA_STREAM, song.contentUriString.toUri())
++                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
++                        }
++                        context.startActivity(Intent.createChooser(shareIntent, shareChooserTitle))
++                    } catch (e: Exception) {
++                        Toast.makeText(context, errorShareSongFormat.format(e.localizedMessage ?: ""), Toast.LENGTH_LONG).show()
++                    }
++                },
++                onQueue = onAddToQueue,
++                onNext = onAddNextToQueue,
++                onPlaylist = onAddToPlayList,
++                onAlbum = onNavigateToAlbum,
++                onArtist = onNavigateToArtist,
++                onMore = { glassMore = true }
++            )
++            onDispose { GlassMenuHost.request = null }
++        }
++        return
++    }
+     var showEditSheet by remember { mutableStateOf(false) }
+     var showArtistPicker by remember { mutableStateOf(false) }
+     var showTonePickerDialog by remember { mutableStateOf(false) }
+diff -ruN a/app/src/main/java/com/theveloper/pixelplay/presentation/components/UnifiedPlayerSheetLayers.kt b/app/src/main/java/com/theveloper/pixelplay/presentation/components/UnifiedPlayerSheetLayers.kt
+--- a/app/src/main/java/com/theveloper/pixelplay/presentation/components/UnifiedPlayerSheetLayers.kt	2026-12-10 06:20:21.983158710 +0000
++++ b/app/src/main/java/com/theveloper/pixelplay/presentation/components/UnifiedPlayerSheetLayers.kt	2026-12-12 18:06:33.334748951 +0000
+@@ -71,6 +71,18 @@
+     onQueueRelease: (Float, Float) -> Unit,
+     onShowCastClicked: () -> Unit
+ ) {
++    val liquidGlass by playerViewModel.liquidGlassEnabled.collectAsStateWithLifecycle(false)
++    val intensity by playerViewModel.glassIntensity.collectAsStateWithLifecycle(0.6f)
++    if (liquidGlass && currentSong != null && playerContentExpansionFraction.value >= 0.01f) {
++        LiquidGlassBackdrop(
++            artUri = currentSong.albumArtUriString,
++            intensity = intensity,
++            tint = albumColorScheme.primaryContainer,
++            cornerRadius = overallSheetTopCornerRadiusProvider(),
++            modifier = Modifier.matchParentSize().zIndex(-1f)
++        )
++    }
++
+     currentSong?.let { currentSongNonNull ->
+         miniPlayerScheme?.let { readyScheme ->
+             CompositionLocalProvider(
+diff -ruN a/app/src/main/java/com/theveloper/pixelplay/presentation/components/UnifiedPlayerSheetV2.kt b/app/src/main/java/com/theveloper/pixelplay/presentation/components/UnifiedPlayerSheetV2.kt
+--- a/app/src/main/java/com/theveloper/pixelplay/presentation/components/UnifiedPlayerSheetV2.kt	2026-12-10 06:20:21.983265905 +0000
++++ b/app/src/main/java/com/theveloper/pixelplay/presentation/components/UnifiedPlayerSheetV2.kt	2026-12-12 18:06:33.335661088 +0000
+@@ -556,6 +556,11 @@
+     val miniReadyAlpha = sheetThemeState.miniReadyAlpha
+     val miniAppearScale = sheetThemeState.miniAppearScale
+     val playerAreaBackground = sheetThemeState.playerAreaBackground
++    val glassBackdrop = LocalGlassBackdrop.current
++    val miniCollapsed by remember(playerContentExpansionFraction) {
++        derivedStateOf { playerContentExpansionFraction.value < 0.01f }
++    }
++    val glassMini = glassBackdrop != null && miniCollapsed
+     // Elevation is only visible in the mini/collapsed state (expansion < 0.18).
+     // miniReadyAlpha fades the shadow in during the initial song-appear animation.
+     val isDragging = sheetBackAndDragState.isDragging
+@@ -690,13 +695,16 @@
+                             // restructure when the elevation crosses 0.dp during
+                             // expand/collapse or right after play/pause.
+                             .shadow(
+-                                elevation = visualCardShadowElevation,
++                                elevation = if (glassMini) 0.dp else visualCardShadowElevation,
+                                 shape = sheetInteractionState.playerShadowShape,
+                                 clip = false
+                             )
+-                            .background(
+-                                color = playerAreaBackground,
+-                                shape = sheetInteractionState.playerShadowShape
++                            .then(
++                                if (glassMini && glassBackdrop != null) {
++                                    Modifier.glassSurface(glassBackdrop, androidx.compose.foundation.shape.RoundedCornerShape(percent = 50), playerAreaBackground)
++                                } else {
++                                    Modifier.background(playerAreaBackground, sheetInteractionState.playerShadowShape)
++                                }
+                             )
+                             .clip(sheetInteractionState.playerShadowShape)
+                             // innerLayout:
+diff -ruN a/app/src/main/java/com/theveloper/pixelplay/presentation/components/player/FullPlayerContent.kt b/app/src/main/java/com/theveloper/pixelplay/presentation/components/player/FullPlayerContent.kt
+--- a/app/src/main/java/com/theveloper/pixelplay/presentation/components/player/FullPlayerContent.kt	2026-12-10 06:20:21.983889303 +0000
++++ b/app/src/main/java/com/theveloper/pixelplay/presentation/components/player/FullPlayerContent.kt	2026-12-12 18:06:33.335008759 +0000
+@@ -522,7 +522,32 @@
+     }
+ 
+     val playerProgressSection: @Composable () -> Unit = {
+-        FullPlayerProgressSection(
++        androidx.compose.foundation.layout.Column {
++            val showInline by remember { playerViewModel.inlineLyricsEnabled }
++                .collectAsStateWithLifecycle(false)
++            val synced = lyricsProvider()?.synced
++            if (showInline && !synced.isNullOrEmpty()) {
++                // Only recomposes when the line changes.
++                val line by androidx.compose.runtime.produceState("", synced, lyricsSyncOffset) {
++                    while (true) {
++                        val position = currentPositionProvider() + lyricsSyncOffset
++                        value = synced.lastOrNull { it.time <= position }?.line.orEmpty()
++                        kotlinx.coroutines.delay(250)
++                    }
++                }
++                androidx.compose.material3.Text(
++                    text = if (line.isBlank()) "♪" else "$line  ›",
++                    color = playerOnBaseColor,
++                    style = MaterialTheme.typography.bodyMedium,
++                    maxLines = 1,
++                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
++                    modifier = Modifier
++                        .fillMaxWidth()
++                        .clickable { onLyricsClick() }
++                        .padding(horizontal = 8.dp, vertical = 2.dp)
++                )
++            }
++            FullPlayerProgressSection(
+             song = song,
+             playbackMetadataMediaId = playbackAudioMetadata.mediaId,
+             playbackMetadataMimeType = playbackAudioMetadata.mimeType,
+@@ -541,6 +566,7 @@
+             isSheetDragGestureActive = isSheetDragGestureActive,
+             loadingTweaks = loadingTweaks
+         )
++        }
+     }
+ 
+     val controlsSection: @Composable () -> Unit = {
+@@ -919,6 +945,23 @@
+                     playerProgressSection = playerProgressSection,
+                     controlsSection = controlsSection
+                 )
++            } else if (remember { playerViewModel.playerViewMode }.collectAsStateWithLifecycle("classic").value == "immersive" && currentSong != null) {
++                ImmersivePlayerContent(
++                    song = currentSong,
++                    paddingValues = paddingValues,
++                    color = playerOnBaseColor,
++                    isPlaying = isPlayingProvider(),
++                    isFavorite = isFavoriteProvider(),
++                    glassMenu = remember { playerViewModel.glassMenuEnabled }.collectAsStateWithLifecycle(true).value,
++                    progress = playerProgressSection,
++                    onPrevious = onPrevious,
++                    onPlayPause = onPlayPause,
++                    onNext = onNext,
++                    onFavorite = onFavoriteToggle,
++                    onLyrics = { onLyricsClick() },
++                    onCast = onShowCastClicked,
++                    onQueue = onShowQueueClicked
++                )
+             } else {
+                 FullPlayerPortraitContent(
+                     paddingValues = paddingValues,
+diff -ruN a/app/src/main/java/com/theveloper/pixelplay/presentation/components/player/ImmersivePlayerContent.kt b/app/src/main/java/com/theveloper/pixelplay/presentation/components/player/ImmersivePlayerContent.kt
+--- a/app/src/main/java/com/theveloper/pixelplay/presentation/components/player/ImmersivePlayerContent.kt	1970-01-01 00:00:00.000000000 +0000
++++ b/app/src/main/java/com/theveloper/pixelplay/presentation/components/player/ImmersivePlayerContent.kt	2026-12-12 18:06:33.335055241 +0000
+@@ -0,0 +1,146 @@
++package com.theveloper.pixelplay.presentation.components.player
++
++import androidx.compose.foundation.clickable
++import androidx.compose.foundation.shape.RoundedCornerShape
++import androidx.compose.ui.res.stringResource
++import com.theveloper.pixelplay.R
++import com.kyant.backdrop.backdrops.layerBackdrop
++import com.kyant.backdrop.backdrops.rememberLayerBackdrop
++import com.kyant.backdrop.drawBackdrop
++import com.kyant.backdrop.effects.blur
++import com.kyant.backdrop.effects.lens
++import com.kyant.backdrop.effects.vibrancy
++import android.content.Context
++import android.media.AudioManager
++import androidx.compose.foundation.layout.*
++import androidx.compose.material.icons.Icons
++import androidx.compose.material.icons.rounded.*
++import androidx.compose.material3.*
++import androidx.compose.runtime.*
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.draw.drawWithContent
++import androidx.compose.ui.graphics.BlendMode
++import androidx.compose.ui.graphics.Brush
++import androidx.compose.ui.graphics.Color
++import androidx.compose.ui.graphics.CompositingStrategy
++import androidx.compose.ui.graphics.graphicsLayer
++import androidx.compose.ui.graphics.vector.ImageVector
++import androidx.compose.ui.layout.ContentScale
++import androidx.compose.ui.platform.LocalContext
++import androidx.compose.ui.text.style.TextOverflow
++import androidx.compose.ui.unit.Dp
++import androidx.compose.ui.unit.dp
++import coil.size.Size
++import com.theveloper.pixelplay.data.model.Song
++import com.theveloper.pixelplay.presentation.components.SmartImage
++
++@Composable
++internal fun ImmersivePlayerContent(
++    song: Song, paddingValues: PaddingValues, color: Color, isPlaying: Boolean, isFavorite: Boolean,
++    glassMenu: Boolean, progress: @Composable () -> Unit, onPrevious: () -> Unit, onPlayPause: () -> Unit, onNext: () -> Unit,
++    onFavorite: () -> Unit, onLyrics: () -> Unit, onCast: () -> Unit, onQueue: () -> Unit
++) {
++    val audio = LocalContext.current.getSystemService(Context.AUDIO_SERVICE) as AudioManager
++    val maxVolume = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).toFloat()
++    var volume by remember { mutableFloatStateOf(0f) }
++    // Follows the hardware buttons too.
++    LaunchedEffect(Unit) {
++        while (true) {
++            volume = audio.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat()
++            kotlinx.coroutines.delay(500)
++        }
++    }
++    @Composable
++    fun Button(icon: ImageVector, size: Dp, onClick: () -> Unit) {
++        IconButton(onClick = onClick, modifier = Modifier.size(size + 16.dp)) {
++            Icon(icon, null, tint = color, modifier = Modifier.size(size))
++        }
++    }
++    var menuOpen by remember { mutableStateOf(false) }
++    val backdrop = rememberLayerBackdrop()
++    Box(Modifier.fillMaxSize()) {
++    Column(Modifier.fillMaxSize().layerBackdrop(backdrop).padding(bottom = paddingValues.calculateBottomPadding())) {
++        SmartImage(
++            model = song.albumArtUriString,
++            contentDescription = song.title,
++            contentScale = ContentScale.Crop,
++            targetSize = Size(1080, 1080),
++            modifier = Modifier
++                .fillMaxWidth()
++                .weight(1f)
++                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
++                .drawWithContent {
++                    drawContent()
++                    drawRect(Brush.verticalGradient(0.65f to Color.Black, 1f to Color.Transparent), blendMode = BlendMode.DstIn)
++                }
++        )
++        Column(Modifier.padding(horizontal = 24.dp)) {
++            Row(verticalAlignment = Alignment.CenterVertically) {
++                Column(Modifier.weight(1f)) {
++                    Text(song.title, color = color, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
++                    Text(song.displayArtist, color = color.copy(alpha = 0.7f), maxLines = 1, overflow = TextOverflow.Ellipsis)
++                }
++                Button(if (isFavorite) Icons.Rounded.Star else Icons.Rounded.StarOutline, 28.dp, onFavorite)
++                if (glassMenu) Button(Icons.Rounded.MoreHoriz, 28.dp) { menuOpen = true }
++            }
++            progress()
++            Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), Arrangement.SpaceEvenly, Alignment.CenterVertically) {
++                Button(Icons.Rounded.FastRewind, 44.dp, onPrevious)
++                Button(if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, 60.dp, onPlayPause)
++                Button(Icons.Rounded.FastForward, 44.dp, onNext)
++            }
++            Slider(
++                value = volume,
++                onValueChange = {
++                    volume = it
++                    audio.setStreamVolume(AudioManager.STREAM_MUSIC, it.toInt(), 0)
++                },
++                valueRange = 0f..maxVolume,
++                colors = SliderDefaults.colors(thumbColor = color, activeTrackColor = color, inactiveTrackColor = color.copy(alpha = 0.2f))
++            )
++            Row(Modifier.fillMaxWidth(), Arrangement.SpaceEvenly) {
++                Button(Icons.Rounded.Lyrics, 26.dp, onLyrics)
++                Button(Icons.Rounded.Cast, 26.dp, onCast)
++                Button(Icons.Rounded.FormatListBulleted, 26.dp, onQueue)
++            }
++        }
++    }
++    if (menuOpen) {
++        Box(Modifier.fillMaxSize().clickable { menuOpen = false })
++        val shape = RoundedCornerShape(32.dp)
++        Column(
++            Modifier
++                .align(Alignment.Center)
++                .width(280.dp)
++                .drawBackdrop(
++                    backdrop = backdrop,
++                    shape = { shape },
++                    effects = {
++                        vibrancy()
++                        blur(14.dp.toPx())
++                        lens(20.dp.toPx(), 40.dp.toPx())
++                    },
++                    onDrawSurface = { drawRect(Color.Black.copy(alpha = 0.22f)) }
++                )
++                .padding(vertical = 8.dp)
++        ) {
++            @Composable
++            fun Item(icon: ImageVector, label: String, action: () -> Unit) {
++                Row(
++                    Modifier.fillMaxWidth().clickable { menuOpen = false; action() }.padding(horizontal = 24.dp, vertical = 14.dp),
++                    verticalAlignment = Alignment.CenterVertically
++                ) {
++                    Icon(icon, null, tint = Color.White)
++                    Spacer(Modifier.width(16.dp))
++                    Text(label, color = Color.White)
++                }
++            }
++            Item(if (isFavorite) Icons.Rounded.Star else Icons.Rounded.StarOutline, stringResource(R.string.glass_menu_favorite), onFavorite)
++            Item(Icons.Rounded.Lyrics, stringResource(R.string.glass_menu_lyrics), onLyrics)
++            Item(Icons.Rounded.Cast, stringResource(R.string.glass_menu_output), onCast)
++            Item(Icons.Rounded.FormatListBulleted, stringResource(R.string.glass_menu_queue), onQueue)
++        }
++    }
++    }
++}
+diff -ruN a/app/src/main/java/com/theveloper/pixelplay/presentation/components/subcomps/LibraryActionRow.kt b/app/src/main/java/com/theveloper/pixelplay/presentation/components/subcomps/LibraryActionRow.kt
+--- a/app/src/main/java/com/theveloper/pixelplay/presentation/components/subcomps/LibraryActionRow.kt	2026-12-10 06:20:21.986071886 +0000
++++ b/app/src/main/java/com/theveloper/pixelplay/presentation/components/subcomps/LibraryActionRow.kt	2026-12-12 18:06:33.335484207 +0000
+@@ -1,5 +1,7 @@
+ package com.theveloper.pixelplay.presentation.components.subcomps
+ 
++import com.theveloper.pixelplay.presentation.components.glassBtn
++import com.theveloper.pixelplay.presentation.components.glassBtnColor
+ import androidx.compose.animation.AnimatedContent
+ import androidx.compose.animation.AnimatedVisibility
+ import androidx.compose.animation.animateContentSize
+@@ -162,12 +164,12 @@
+                             topEnd =  newButtonEndCorner, bottomEnd = newButtonEndCorner
+                         ),
+                         colors = ButtonDefaults.buttonColors(
+-                            containerColor = buttonContainerColor,
++                            containerColor = glassBtnColor(buttonContainerColor),
+                             contentColor = buttonContentColor
+                         ),
+                         elevation = ButtonDefaults.buttonElevation(defaultElevation = 4.dp, pressedElevation = 6.dp),
+                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+-                        modifier = Modifier.height(genHeight)
++                        modifier = Modifier.height(genHeight).glassBtn(RoundedCornerShape( topStart = 26.dp, bottomStart = 26.dp, topEnd = newButtonEndCorner, bottomEnd = newButtonEndCorner ))
+                     ) {
+                         val icon = if (isPlaylistTab) Icons.AutoMirrored.Rounded.PlaylistAdd else Icons.Rounded.Shuffle
+                         val text = if (isPlaylistTab) {
+@@ -231,7 +233,7 @@
+                                     bottomEnd = 26.dp
+                                 ),
+                                 colors = ButtonDefaults.buttonColors(
+-                                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
++                                    containerColor = glassBtnColor(MaterialTheme.colorScheme.secondaryContainer),
+                                     contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                                 ),
+                                 elevation = ButtonDefaults.buttonElevation(
+@@ -242,7 +244,7 @@
+                                     horizontal = 14.dp,
+                                     vertical = 10.dp
+                                 ),
+-                                modifier = Modifier.height(genHeight)
++                                modifier = Modifier.height(genHeight).glassBtn(RoundedCornerShape( topStart = importButtonStartCorner, bottomStart = importButtonStartCorner, topEnd = 26.dp, bottomEnd = 26.dp ))
+                             ) {
+                                 Row(
+                                     verticalAlignment = Alignment.CenterVertically,
+@@ -322,7 +324,8 @@
+                             topEnd = locateEndCorner,
+                             bottomEnd = locateEndCorner
+                         ),
+-                        modifier = Modifier.size(genHeight)
++ colors = IconButtonDefaults.filledTonalIconButtonColors(containerColor = glassBtnColor(MaterialTheme.colorScheme.secondaryContainer)),
++                        modifier = Modifier.size(genHeight).glassBtn(RoundedCornerShape( topStart = outerCorner, bottomStart = outerCorner, topEnd = locateEndCorner, bottomEnd = locateEndCorner ))
+                     ) {
+                         Icon(
+                             imageVector = Icons.Rounded.MyLocation,
+@@ -369,7 +372,8 @@
+                                 topEnd = filterEndCorner,
+                                 bottomEnd = filterEndCorner
+                             ),
+-                            modifier = Modifier.size(genHeight)
++ colors = IconButtonDefaults.filledTonalIconButtonColors(containerColor = glassBtnColor(MaterialTheme.colorScheme.secondaryContainer)),
++                            modifier = Modifier.size(genHeight).glassBtn(RoundedCornerShape( topStart = filterStartCorner, bottomStart = filterStartCorner, topEnd = filterEndCorner, bottomEnd = filterEndCorner ))
+                         ) {
+                              Icon(
+                                 imageVector = finalIcon,
+@@ -390,7 +394,8 @@
+                         topEnd = outerCorner,
+                         bottomEnd = outerCorner
+                     ),
+-                    modifier = Modifier.size(genHeight)
++ colors = IconButtonDefaults.filledTonalIconButtonColors(containerColor = glassBtnColor(MaterialTheme.colorScheme.secondaryContainer)),
++                    modifier = Modifier.size(genHeight).glassBtn(RoundedCornerShape( topStart = sortStartCorner, bottomStart = sortStartCorner, topEnd = outerCorner, bottomEnd = outerCorner ))
+                 ) {
+                     Icon(
+                         imageVector = Icons.AutoMirrored.Rounded.Sort,
+diff -ruN a/app/src/main/java/com/theveloper/pixelplay/presentation/screens/SettingsCategoryScreen.kt b/app/src/main/java/com/theveloper/pixelplay/presentation/screens/SettingsCategoryScreen.kt
+--- a/app/src/main/java/com/theveloper/pixelplay/presentation/screens/SettingsCategoryScreen.kt	2026-12-10 06:20:22.132501446 +0000
++++ b/app/src/main/java/com/theveloper/pixelplay/presentation/screens/SettingsCategoryScreen.kt	2026-12-12 18:06:33.337010806 +0000
+@@ -537,6 +537,111 @@
+                             }
+                         }
+                         SettingsCategory.APPEARANCE -> {
++                            SettingsSubsection(title = stringResource(R.string.settings_app_color)) {
++                                val albumBgForColor by settingsViewModel.albumBackground.collectAsStateWithLifecycle(false)
++                                val appColor by settingsViewModel.appColor.collectAsStateWithLifecycle("none")
++                                if (albumBgForColor) {
++                                    androidx.compose.material3.Text(
++                                        text = stringResource(R.string.settings_app_color_disabled),
++                                        style = MaterialTheme.typography.bodyMedium,
++                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
++                                    )
++                                } else {
++                                    ThemeSelectorItem(
++                                        label = stringResource(R.string.settings_app_color),
++                                        description = stringResource(R.string.settings_app_color_description),
++                                        options = linkedMapOf(
++                                            "none" to stringResource(R.string.color_none),
++                                            "red" to stringResource(R.string.color_red),
++                                            "orange" to stringResource(R.string.color_orange),
++                                            "yellow" to stringResource(R.string.color_yellow),
++                                            "green" to stringResource(R.string.color_green),
++                                            "blue" to stringResource(R.string.color_blue),
++                                            "purple" to stringResource(R.string.color_purple),
++                                            "pink" to stringResource(R.string.color_pink)
++                                        ),
++                                        selectedKey = appColor,
++                                        onSelectionChanged = { settingsViewModel.setAppColor(it) },
++                                        leadingIcon = { Icon(Icons.Rounded.MusicNote, null, tint = MaterialTheme.colorScheme.secondary) }
++                                    )
++                                }
++                            }
++                            SettingsSubsection(title = stringResource(R.string.settings_glass_section)) {
++                            val savedIntensity by settingsViewModel.glassIntensity.collectAsStateWithLifecycle(0.6f)
++                            var intensity by remember(savedIntensity) { androidx.compose.runtime.mutableFloatStateOf(savedIntensity) }
++                                run {
++                                val albumBg by settingsViewModel.albumBackground.collectAsStateWithLifecycle(false)
++                                ThemeSelectorItem(
++                                    label = stringResource(R.string.settings_album_background_title),
++                                    description = stringResource(R.string.settings_album_background_description),
++                                    options = mapOf("true" to stringResource(R.string.settings_label_on), "false" to stringResource(R.string.settings_label_off)),
++                                    selectedKey = albumBg.toString(),
++                                    onSelectionChanged = { settingsViewModel.setAlbumBackground(it.toBoolean()) },
++                                    leadingIcon = { Icon(Icons.Rounded.MusicNote, null, tint = MaterialTheme.colorScheme.secondary) }
++                                )
++                                }
++                                run {
++                                val glass by settingsViewModel.liquidGlass.collectAsStateWithLifecycle(true)
++                                ThemeSelectorItem(
++                                    label = "Liquid Glass",
++                                    description = stringResource(R.string.settings_liquid_glass_description),
++                                    options = mapOf("true" to stringResource(R.string.settings_label_on), "false" to stringResource(R.string.settings_label_off)),
++                                    selectedKey = glass.toString(),
++                                    onSelectionChanged = { settingsViewModel.setLiquidGlass(it.toBoolean()) },
++                                    leadingIcon = { Icon(Icons.Rounded.MusicNote, null, tint = MaterialTheme.colorScheme.secondary) }
++                                )
++                                }
++                                run {
++                                androidx.compose.material3.Text(stringResource(R.string.settings_glass_intensity), modifier = Modifier.padding(horizontal = 16.dp))
++                                androidx.compose.material3.Slider(
++                                    value = intensity,
++                                    onValueChange = { intensity = it },
++                                    onValueChangeFinished = { settingsViewModel.setGlassIntensity(intensity) },
++                                    valueRange = 0.1f..1f,
++                                    modifier = Modifier.padding(horizontal = 16.dp)
++                                )
++                                }
++                                val glassMenu by settingsViewModel.glassMenu.collectAsStateWithLifecycle(true)
++                                ThemeSelectorItem(
++                                    label = stringResource(R.string.settings_glass_menu),
++                                    description = stringResource(R.string.settings_glass_menu_description),
++                                    options = mapOf("true" to stringResource(R.string.settings_label_on), "false" to stringResource(R.string.settings_label_off)),
++                                    selectedKey = glassMenu.toString(),
++                                    onSelectionChanged = { settingsViewModel.setGlassMenu(it.toBoolean()) },
++                                    leadingIcon = { Icon(Icons.Rounded.MusicNote, null, tint = MaterialTheme.colorScheme.secondary) }
++                                )
++                                val glassButtons by settingsViewModel.glassButtons.collectAsStateWithLifecycle(false)
++                                ThemeSelectorItem(
++                                    label = stringResource(R.string.settings_glass_buttons),
++                                    description = stringResource(R.string.settings_glass_buttons_description),
++                                    options = mapOf("true" to stringResource(R.string.settings_label_on), "false" to stringResource(R.string.settings_label_off)),
++                                    selectedKey = glassButtons.toString(),
++                                    onSelectionChanged = { settingsViewModel.setGlassButtons(it.toBoolean()) },
++                                    leadingIcon = { Icon(Icons.Rounded.MusicNote, null, tint = MaterialTheme.colorScheme.secondary) }
++                                )
++                            }
++                            SettingsSubsection(title = stringResource(R.string.settings_player_view)) {
++                                val view by settingsViewModel.playerView.collectAsStateWithLifecycle("classic")
++                                ThemeSelectorItem(
++                                    label = stringResource(R.string.settings_player_view),
++                                    description = stringResource(R.string.settings_player_view_description),
++                                    options = mapOf("classic" to stringResource(R.string.settings_player_view_classic), "immersive" to stringResource(R.string.settings_player_view_immersive)),
++                                    selectedKey = view,
++                                    onSelectionChanged = { settingsViewModel.setPlayerView(it) },
++                                    leadingIcon = { Icon(Icons.Rounded.MusicNote, null, tint = MaterialTheme.colorScheme.secondary) }
++                                )
++                            }
++                            SettingsSubsection(title = stringResource(R.string.settings_inline_lyrics)) {
++                                val inlineLyrics by settingsViewModel.inlineLyrics.collectAsStateWithLifecycle(false)
++                                ThemeSelectorItem(
++                                    label = stringResource(R.string.settings_inline_lyrics),
++                                    description = stringResource(R.string.settings_inline_lyrics_description),
++                                    options = mapOf("true" to stringResource(R.string.settings_label_on), "false" to stringResource(R.string.settings_label_off)),
++                                    selectedKey = inlineLyrics.toString(),
++                                    onSelectionChanged = { settingsViewModel.setInlineLyrics(it.toBoolean()) },
++                                    leadingIcon = { Icon(Icons.Rounded.MusicNote, null, tint = MaterialTheme.colorScheme.secondary) }
++                                )
++                            }
+                             val useSmoothCorners by settingsViewModel.useSmoothCorners.collectAsStateWithLifecycle()
+ 
+                             SettingsSubsection(title = stringResource(R.string.settings_global_theme_section)) {
+@@ -735,6 +840,56 @@
+                             }
+                         }
+                         SettingsCategory.PLAYBACK -> {
++                            SettingsSubsection(title = stringResource(R.string.settings_bit_perfect)) {
++                                val bitPerfect by settingsViewModel.bitPerfect.collectAsStateWithLifecycle(false)
++                                val bitPerfectStatus by settingsViewModel.bitPerfectStatus.collectAsStateWithLifecycle()
++                                ThemeSelectorItem(
++                                    label = stringResource(R.string.settings_bit_perfect),
++                                    description = stringResource(R.string.settings_bit_perfect_description),
++                                    options = mapOf("true" to stringResource(R.string.settings_label_on), "false" to stringResource(R.string.settings_label_off)),
++                                    selectedKey = bitPerfect.toString(),
++                                    onSelectionChanged = { settingsViewModel.setBitPerfect(it.toBoolean()) },
++                                    leadingIcon = { Icon(Icons.Rounded.MusicNote, null, tint = MaterialTheme.colorScheme.secondary) }
++                                )
++                                if (bitPerfect && bitPerfectStatus.isNotEmpty()) {
++                                    androidx.compose.material3.Text(
++                                        text = bitPerfectStatus,
++                                        style = MaterialTheme.typography.bodySmall,
++                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
++                                    )
++                                }
++                            }
++                            SettingsSubsection(title = stringResource(R.string.settings_queue_lock)) {
++                                val locked by settingsViewModel.queueLocked.collectAsStateWithLifecycle(false)
++                                ThemeSelectorItem(
++                                    label = stringResource(R.string.settings_queue_lock),
++                                    description = stringResource(R.string.settings_queue_lock_description),
++                                    options = mapOf("true" to stringResource(R.string.settings_label_on), "false" to stringResource(R.string.settings_label_off)),
++                                    selectedKey = locked.toString(),
++                                    onSelectionChanged = { settingsViewModel.setQueueLocked(it.toBoolean()) },
++                                    leadingIcon = { Icon(Icons.Rounded.MusicNote, null, tint = MaterialTheme.colorScheme.secondary) }
++                                )
++                            }
++                            SettingsSubsection(title = stringResource(R.string.settings_notification_buttons_section)) {
++                                val button1 by settingsViewModel.notificationButton1.collectAsStateWithLifecycle("like")
++                                val button2 by settingsViewModel.notificationButton2.collectAsStateWithLifecycle("close")
++                                val buttonOptions = mapOf(
++                                    "like" to stringResource(R.string.settings_notification_button_like),
++                                    "close" to stringResource(R.string.settings_notification_button_close),
++                                    "shuffle" to stringResource(R.string.settings_notification_button_shuffle),
++                                    "repeat" to stringResource(R.string.settings_notification_button_repeat)
++                                )
++                                listOf(button1, button2).forEachIndexed { index, selected ->
++                                    ThemeSelectorItem(
++                                        label = stringResource(R.string.settings_notification_button_label, index + 1),
++                                        description = stringResource(R.string.settings_notification_button_description),
++                                        options = buttonOptions,
++                                        selectedKey = selected,
++                                        onSelectionChanged = { settingsViewModel.setNotificationButton(index + 1, it) },
++                                        leadingIcon = { Icon(Icons.Rounded.MusicNote, null, tint = MaterialTheme.colorScheme.secondary) }
++                                    )
++                                }
++                            }
+                             SettingsSubsection(title = stringResource(R.string.settings_background_playback_section)) {
+                                 ThemeSelectorItem(
+                                     label = stringResource(R.string.settings_keep_playing_title),
+diff -ruN a/app/src/main/java/com/theveloper/pixelplay/presentation/viewmodel/PlayerViewModel.kt b/app/src/main/java/com/theveloper/pixelplay/presentation/viewmodel/PlayerViewModel.kt
+--- a/app/src/main/java/com/theveloper/pixelplay/presentation/viewmodel/PlayerViewModel.kt	2026-12-10 06:20:22.136843924 +0000
++++ b/app/src/main/java/com/theveloper/pixelplay/presentation/viewmodel/PlayerViewModel.kt	2026-12-12 18:06:33.338494175 +0000
+@@ -220,6 +220,18 @@
+     private val sessionToken: SessionToken,
+     private val mediaControllerFactory: com.theveloper.pixelplay.data.media.MediaControllerFactory
+ ) : ViewModel() {
++    val albumBackgroundEnabled get() = userPreferencesRepository.albumBackgroundFlow
++    val glassButtonsEnabled get() = userPreferencesRepository.glassButtonsFlow
++    val appColorName get() = userPreferencesRepository.appColorFlow
++    val glassMenuEnabled get() = userPreferencesRepository.glassMenuFlow
++    private val queueLocked by lazy {
++        userPreferencesRepository.queueLockedFlow.stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.Eagerly, false)
++    }
++    val playerViewMode get() = userPreferencesRepository.playerViewFlow
++    val inlineLyricsEnabled get() = userPreferencesRepository.inlineLyricsFlow
++    val glassIntensity get() = userPreferencesRepository.glassIntensityFlow
++    val liquidGlassEnabled get() = userPreferencesRepository.liquidGlassFlow
++
+ 
+     private val _playerUiState = MutableStateFlow(PlayerUiState())
+     val playerUiState: StateFlow<PlayerUiState> = _playerUiState.asStateFlow()
+@@ -758,6 +770,7 @@
+     val trackVolume: StateFlow<Float> = _trackVolume.asStateFlow()
+ 
+     init {
++        queueLocked
+         // Initialize helper classes with our coroutine scope
+         listeningStatsTracker.initialize(viewModelScope)
+         dailyMixStateHolder.initialize(viewModelScope)
+@@ -2026,6 +2039,7 @@
+         queueStateHolder.playArtist(artist, playbackSourceCallbacks())
+ 
+     fun removeSongFromQueue(songId: String) {
++        if (queueLocked.value) return
+         queueUndoStateHolder.removeSongFromQueue(
+             scope = viewModelScope,
+             mediaController = mediaController,
+@@ -2050,6 +2064,7 @@
+     }
+ 
+     fun reorderQueueItem(fromIndex: Int, toIndex: Int) {
++        if (queueLocked.value) return
+         mediaController?.let { controller ->
+             if (fromIndex >= 0 && fromIndex < controller.mediaItemCount &&
+                 toIndex >= 0 && toIndex < controller.mediaItemCount) {
+@@ -2616,6 +2631,7 @@
+     }
+ 
+     fun clearQueueExceptCurrent() {
++        if (queueLocked.value) return
+         mediaController?.let { controller ->
+             val currentSongIndex = controller.currentMediaItemIndex
+             if (currentSongIndex == C.INDEX_UNSET) return@let
+diff -ruN a/app/src/main/java/com/theveloper/pixelplay/presentation/viewmodel/SettingsViewModel.kt b/app/src/main/java/com/theveloper/pixelplay/presentation/viewmodel/SettingsViewModel.kt
+--- a/app/src/main/java/com/theveloper/pixelplay/presentation/viewmodel/SettingsViewModel.kt	2026-12-10 06:20:22.170173746 +0000
++++ b/app/src/main/java/com/theveloper/pixelplay/presentation/viewmodel/SettingsViewModel.kt	2026-12-12 18:06:33.338633814 +0000
+@@ -854,6 +854,74 @@
+         }
+     }
+ 
++    val notificationButton1 = userPreferencesRepository.notificationButton1Flow
++    val notificationButton2 = userPreferencesRepository.notificationButton2Flow
++
++    fun setNotificationButton(slot: Int, button: String) {
++        viewModelScope.launch {
++            userPreferencesRepository.setNotificationButton(slot, button)
++        }
++    }
++
++    val albumBackground = userPreferencesRepository.albumBackgroundFlow
++
++    fun setAlbumBackground(enabled: Boolean) {
++        viewModelScope.launch { userPreferencesRepository.setAlbumBackground(enabled) }
++    }
++
++    val glassMenu = userPreferencesRepository.glassMenuFlow
++    val queueLocked = userPreferencesRepository.queueLockedFlow
++
++    fun setGlassMenu(enabled: Boolean) {
++        viewModelScope.launch { userPreferencesRepository.setGlassMenu(enabled) }
++    }
++
++    fun setQueueLocked(enabled: Boolean) {
++        viewModelScope.launch { userPreferencesRepository.setQueueLocked(enabled) }
++    }
++
++    val glassButtons = userPreferencesRepository.glassButtonsFlow
++    val appColor = userPreferencesRepository.appColorFlow
++
++    fun setGlassButtons(enabled: Boolean) {
++        viewModelScope.launch { userPreferencesRepository.setGlassButtons(enabled) }
++    }
++
++    fun setAppColor(name: String) {
++        viewModelScope.launch { userPreferencesRepository.setAppColor(name) }
++    }
++
++    val bitPerfect = userPreferencesRepository.bitPerfectFlow
++    val bitPerfectStatus = com.theveloper.pixelplay.data.service.player.BitPerfectController.status
++
++    fun setBitPerfect(enabled: Boolean) {
++        viewModelScope.launch { userPreferencesRepository.setBitPerfect(enabled) }
++    }
++
++    val playerView = userPreferencesRepository.playerViewFlow
++
++    fun setPlayerView(mode: String) {
++        viewModelScope.launch { userPreferencesRepository.setPlayerView(mode) }
++    }
++
++    val inlineLyrics = userPreferencesRepository.inlineLyricsFlow
++
++    fun setInlineLyrics(enabled: Boolean) {
++        viewModelScope.launch { userPreferencesRepository.setInlineLyrics(enabled) }
++    }
++
++    val glassIntensity = userPreferencesRepository.glassIntensityFlow
++
++    fun setGlassIntensity(value: Float) {
++        viewModelScope.launch { userPreferencesRepository.setGlassIntensity(value) }
++    }
++
++    val liquidGlass = userPreferencesRepository.liquidGlassFlow
++
++    fun setLiquidGlass(enabled: Boolean) {
++        viewModelScope.launch { userPreferencesRepository.setLiquidGlass(enabled) }
++    }
++
+     fun setKeepPlayingInBackground(enabled: Boolean) {
+         viewModelScope.launch {
+             userPreferencesRepository.setKeepPlayingInBackground(enabled)
+diff -ruN a/app/src/main/java/com/theveloper/pixelplay/ui/theme/Theme.kt b/app/src/main/java/com/theveloper/pixelplay/ui/theme/Theme.kt
+--- a/app/src/main/java/com/theveloper/pixelplay/ui/theme/Theme.kt	2026-12-10 06:20:22.172141001 +0000
++++ b/app/src/main/java/com/theveloper/pixelplay/ui/theme/Theme.kt	2026-12-12 18:06:33.339125320 +0000
+@@ -1,5 +1,12 @@
+ package com.theveloper.pixelplay.ui.theme
+ 
++import androidx.compose.runtime.remember
++import androidx.compose.foundation.background
++import androidx.compose.foundation.layout.Box
++import androidx.compose.foundation.layout.fillMaxSize
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.unit.dp
++import com.theveloper.pixelplay.presentation.components.LiquidGlassBackdrop
+ import android.app.Activity
+ import android.content.Context
+ import android.content.ContextWrapper
+@@ -110,11 +117,17 @@
+ fun PixelPlayTheme(
+     darkTheme: Boolean = isSystemInDarkTheme(),
+     colorSchemePairOverride: ColorSchemePair? = null,
++    appColor: Color? = null,
++    glass: Boolean = false,
++    glassArtUri: String? = null,
++    glassIntensity: Float = 0.6f,
+     content: @Composable () -> Unit
+ ) {
+     val context = LocalContext.current
++    val appPair = remember(appColor) { appColor?.let { generateColorSchemeFromSeed(it) } }
++    val effectivePair = colorSchemePairOverride ?: appPair
+     val finalColorScheme = when {
+-        colorSchemePairOverride == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
++        effectivePair == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
+             // Tema dinámico del sistema como prioridad si no hay override
+             try {
+                 if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+@@ -123,9 +136,9 @@
+                 if (darkTheme) DarkColorScheme else LightColorScheme
+             }
+         }
+-        colorSchemePairOverride != null -> {
++        effectivePair != null -> {
+             // Usar el esquema del álbum si se proporciona
+-            if (darkTheme) colorSchemePairOverride.dark else colorSchemePairOverride.light
++            if (darkTheme) effectivePair.dark else effectivePair.light
+         }
+         // Fallback final a los defaults si no hay override ni dynamic colors aplicables
+         darkTheme -> DarkColorScheme
+@@ -138,11 +151,45 @@
+     )
+ 
+     CompositionLocalProvider(LocalPixelPlayDarkTheme provides darkTheme) {
++        val c = finalColorScheme
++        val shownScheme = if (!glass) c else c.copy(
++            background = c.background.copy(alpha = 0f),
++            surface = c.surface.copy(alpha = (0.30f * (1.6f - glassIntensity)).coerceIn(0f, 1f)),
++            surfaceContainerLowest = c.surfaceContainerLowest.copy(alpha = (0.40f * (1.6f - glassIntensity)).coerceIn(0f, 1f)),
++            surfaceContainerLow = c.surfaceContainerLow.copy(alpha = (0.55f * (1.6f - glassIntensity)).coerceIn(0f, 1f)),
++            surfaceContainer = c.surfaceContainer.copy(alpha = (0.65f * (1.6f - glassIntensity)).coerceIn(0f, 1f)),
++            surfaceContainerHigh = c.surfaceContainerHigh.copy(alpha = (0.75f * (1.6f - glassIntensity)).coerceIn(0f, 1f)),
++            surfaceContainerHighest = c.surfaceContainerHighest.copy(alpha = (0.82f * (1.6f - glassIntensity)).coerceIn(0f, 1f))
++        )
+         MaterialTheme(
+-            colorScheme = finalColorScheme,
++            colorScheme = shownScheme,
+             typography = Typography,
+-            shapes = Shapes,
+-            content = content
+-        )
++            shapes = Shapes
++        ) {
++            // Same tree with glass on or off, so toggling it does not reset the app.
++            Box(Modifier.fillMaxSize().background(c.background)) {
++                if (glass) {
++                    LiquidGlassBackdrop(
++                        artUri = glassArtUri,
++                        tint = c.background,
++                        cornerRadius = 0.dp,
++                        intensity = glassIntensity,
++                        modifier = Modifier.fillMaxSize()
++                    )
++                }
++                content()
++            }
++        }
+     }
+ }
++
++fun appColorFromName(name: String?): Color? = when (name) {
++    "red" -> Color(0xFFE53935)
++    "orange" -> Color(0xFFFB8C00)
++    "yellow" -> Color(0xFFFDD835)
++    "green" -> Color(0xFF43A047)
++    "blue" -> Color(0xFF1E88E5)
++    "purple" -> Color(0xFF8E24AA)
++    "pink" -> Color(0xFFEC407A)
++    else -> null
++}
+diff -ruN a/app/src/main/java/com/theveloper/pixelplay/utils/LyricsImportSecurity.kt b/app/src/main/java/com/theveloper/pixelplay/utils/LyricsImportSecurity.kt
+--- a/app/src/main/java/com/theveloper/pixelplay/utils/LyricsImportSecurity.kt	2026-12-10 06:20:22.173064814 +0000
++++ b/app/src/main/java/com/theveloper/pixelplay/utils/LyricsImportSecurity.kt	2026-12-12 18:06:33.339470255 +0000
+@@ -258,7 +258,8 @@
+                 .decode(ByteBuffer.wrap(payload, offset, payload.size - offset))
+                 .toString()
+         } catch (_: CharacterCodingException) {
+-            null
++            // Many Spanish/Portuguese .lrc files are saved as Windows-1252.
++            if (offset == 0 && 0.toByte() !in payload) String(payload, java.nio.charset.Charset.forName("windows-1252")) else null
+         }
+     }
+ 
+diff -ruN a/app/src/main/res/values/strings_album_background.xml b/app/src/main/res/values/strings_album_background.xml
+--- a/app/src/main/res/values/strings_album_background.xml	1970-01-01 00:00:00.000000000 +0000
++++ b/app/src/main/res/values/strings_album_background.xml	2026-12-12 18:06:33.389825801 +0000
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="settings_album_background_title">Background from album art</string>
++    <string name="settings_album_background_description">App colors follow the current song cover</string>
++</resources>
+diff -ruN a/app/src/main/res/values/strings_bit_perfect.xml b/app/src/main/res/values/strings_bit_perfect.xml
+--- a/app/src/main/res/values/strings_bit_perfect.xml	1970-01-01 00:00:00.000000000 +0000
++++ b/app/src/main/res/values/strings_bit_perfect.xml	2026-12-12 18:06:33.390206168 +0000
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="settings_bit_perfect">Bit-perfect mode (USB DAC)</string>
++    <string name="settings_bit_perfect_description">Android 14+ and a USB DAC. Sends audio unmodified: system volume, equalizer and Hi-Fi float stop applying.</string>
++</resources>
+diff -ruN a/app/src/main/res/values/strings_glass_menu.xml b/app/src/main/res/values/strings_glass_menu.xml
+--- a/app/src/main/res/values/strings_glass_menu.xml	1970-01-01 00:00:00.000000000 +0000
++++ b/app/src/main/res/values/strings_glass_menu.xml	2026-12-12 18:06:33.389893949 +0000
+@@ -0,0 +1,4 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="settings_glass_intensity">Glass intensity</string>
++</resources>
+diff -ruN a/app/src/main/res/values/strings_inline_lyrics.xml b/app/src/main/res/values/strings_inline_lyrics.xml
+--- a/app/src/main/res/values/strings_inline_lyrics.xml	1970-01-01 00:00:00.000000000 +0000
++++ b/app/src/main/res/values/strings_inline_lyrics.xml	2026-12-12 18:06:33.388461242 +0000
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="settings_inline_lyrics">Lyrics in player</string>
++    <string name="settings_inline_lyrics_description">Current synced line above the progress bar</string>
++</resources>
+diff -ruN a/app/src/main/res/values/strings_liquid_glass.xml b/app/src/main/res/values/strings_liquid_glass.xml
+--- a/app/src/main/res/values/strings_liquid_glass.xml	1970-01-01 00:00:00.000000000 +0000
++++ b/app/src/main/res/values/strings_liquid_glass.xml	2026-12-12 18:06:33.389688267 +0000
+@@ -0,0 +1,4 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="settings_liquid_glass_description">Glass look across the app</string>
++</resources>
+diff -ruN a/app/src/main/res/values/strings_notification_buttons.xml b/app/src/main/res/values/strings_notification_buttons.xml
+--- a/app/src/main/res/values/strings_notification_buttons.xml	1970-01-01 00:00:00.000000000 +0000
++++ b/app/src/main/res/values/strings_notification_buttons.xml	2026-12-12 18:06:33.389575980 +0000
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="settings_notification_buttons_section">Notification buttons</string>
++    <string name="settings_notification_button_label">Button %1$d</string>
++    <string name="settings_notification_button_description">Shown in the notification and system player</string>
++    <string name="settings_notification_button_like">Favorite</string>
++    <string name="settings_notification_button_close">Close</string>
++    <string name="settings_notification_button_shuffle">Shuffle</string>
++    <string name="settings_notification_button_repeat">Repeat</string>
++</resources>
+diff -ruN a/app/src/main/res/values/strings_player_view.xml b/app/src/main/res/values/strings_player_view.xml
+--- a/app/src/main/res/values/strings_player_view.xml	1970-01-01 00:00:00.000000000 +0000
++++ b/app/src/main/res/values/strings_player_view.xml	2026-12-12 18:06:33.390023474 +0000
+@@ -0,0 +1,7 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="settings_player_view">Player view</string>
++    <string name="settings_player_view_description">Layout of the full player</string>
++    <string name="settings_player_view_classic">Classic</string>
++    <string name="settings_player_view_immersive">Immersive</string>
++</resources>
+diff -ruN a/app/src/main/res/values/strings_v16.xml b/app/src/main/res/values/strings_v16.xml
+--- a/app/src/main/res/values/strings_v16.xml	1970-01-01 00:00:00.000000000 +0000
++++ b/app/src/main/res/values/strings_v16.xml	2026-12-12 18:06:33.390115310 +0000
+@@ -0,0 +1,12 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="settings_glass_section">Glass</string>
++    <string name="settings_glass_menu">Glass menu</string>
++    <string name="settings_glass_menu_description">Adds a floating glass menu to the immersive view</string>
++    <string name="settings_queue_lock">Lock queue</string>
++    <string name="settings_queue_lock_description">Prevents reordering, removing and clearing</string>
++    <string name="glass_menu_favorite">Favorite</string>
++    <string name="glass_menu_lyrics">Lyrics</string>
++    <string name="glass_menu_output">Audio output</string>
++    <string name="glass_menu_queue">Queue</string>
++</resources>
+diff -ruN a/app/src/main/res/values/strings_v18.xml b/app/src/main/res/values/strings_v18.xml
+--- a/app/src/main/res/values/strings_v18.xml	1970-01-01 00:00:00.000000000 +0000
++++ b/app/src/main/res/values/strings_v18.xml	2026-12-12 18:06:33.390226063 +0000
+@@ -0,0 +1,24 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="glass_menu_share">Share</string>
++    <string name="glass_menu_play">Play</string>
++    <string name="glass_menu_add_queue">Add to queue</string>
++    <string name="glass_menu_play_next">Play next</string>
++    <string name="glass_menu_add_playlist">Add to playlist</string>
++    <string name="glass_menu_go_album">Go to album</string>
++    <string name="glass_menu_go_artist">Go to artist</string>
++    <string name="glass_menu_more">More options</string>
++    <string name="settings_glass_buttons">Glass buttons</string>
++    <string name="settings_glass_buttons_description">Use glass buttons in the library bar</string>
++    <string name="settings_app_color">App color</string>
++    <string name="settings_app_color_description">Pick a basic color for the whole app</string>
++    <string name="settings_app_color_disabled">Turn off "Background from album art" to pick a color</string>
++    <string name="color_none">Default</string>
++    <string name="color_red">Red</string>
++    <string name="color_orange">Orange</string>
++    <string name="color_yellow">Yellow</string>
++    <string name="color_green">Green</string>
++    <string name="color_blue">Blue</string>
++    <string name="color_purple">Purple</string>
++    <string name="color_pink">Pink</string>
++</resources>
+diff -ruN a/app/src/main/res/values-es/strings_album_background.xml b/app/src/main/res/values-es/strings_album_background.xml
+--- a/app/src/main/res/values-es/strings_album_background.xml	1970-01-01 00:00:00.000000000 +0000
++++ b/app/src/main/res/values-es/strings_album_background.xml	2026-12-12 18:06:33.379670902 +0000
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="settings_album_background_title">Fondo según la portada</string>
++    <string name="settings_album_background_description">Los colores de la app cambian con la canción actual</string>
++</resources>
+diff -ruN a/app/src/main/res/values-es/strings_bit_perfect.xml b/app/src/main/res/values-es/strings_bit_perfect.xml
+--- a/app/src/main/res/values-es/strings_bit_perfect.xml	1970-01-01 00:00:00.000000000 +0000
++++ b/app/src/main/res/values-es/strings_bit_perfect.xml	2026-12-12 18:06:33.380701867 +0000
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="settings_bit_perfect">Modo bit-perfect (DAC USB)</string>
++    <string name="settings_bit_perfect_description">Requiere Android 14 o superior y un DAC USB. Envía el audio sin modificar: el volumen del sistema, el ecualizador y el Hi-Fi flotante dejan de aplicarse.</string>
++</resources>
+diff -ruN a/app/src/main/res/values-es/strings_glass_menu.xml b/app/src/main/res/values-es/strings_glass_menu.xml
+--- a/app/src/main/res/values-es/strings_glass_menu.xml	1970-01-01 00:00:00.000000000 +0000
++++ b/app/src/main/res/values-es/strings_glass_menu.xml	2026-12-12 18:06:33.379803837 +0000
+@@ -0,0 +1,4 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="settings_glass_intensity">Intensidad del cristal</string>
++</resources>
+diff -ruN a/app/src/main/res/values-es/strings_inline_lyrics.xml b/app/src/main/res/values-es/strings_inline_lyrics.xml
+--- a/app/src/main/res/values-es/strings_inline_lyrics.xml	1970-01-01 00:00:00.000000000 +0000
++++ b/app/src/main/res/values-es/strings_inline_lyrics.xml	2026-12-12 18:06:33.380113529 +0000
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="settings_inline_lyrics">Letra en el reproductor</string>
++    <string name="settings_inline_lyrics_description">Muestra la línea actual si la letra está sincronizada</string>
++</resources>
+diff -ruN a/app/src/main/res/values-es/strings_liquid_glass.xml b/app/src/main/res/values-es/strings_liquid_glass.xml
+--- a/app/src/main/res/values-es/strings_liquid_glass.xml	1970-01-01 00:00:00.000000000 +0000
++++ b/app/src/main/res/values-es/strings_liquid_glass.xml	2026-12-12 18:06:33.379447134 +0000
+@@ -0,0 +1,4 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="settings_liquid_glass_description">Efecto cristal en toda la aplicación</string>
++</resources>
+diff -ruN a/app/src/main/res/values-es/strings_notification_buttons.xml b/app/src/main/res/values-es/strings_notification_buttons.xml
+--- a/app/src/main/res/values-es/strings_notification_buttons.xml	1970-01-01 00:00:00.000000000 +0000
++++ b/app/src/main/res/values-es/strings_notification_buttons.xml	2026-12-12 18:06:33.379280599 +0000
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="settings_notification_buttons_section">Botones de la notificación</string>
++    <string name="settings_notification_button_label">Botón %1$d</string>
++    <string name="settings_notification_button_description">Se muestra en la notificación y el reproductor del sistema</string>
++    <string name="settings_notification_button_like">Favorito</string>
++    <string name="settings_notification_button_close">Cerrar</string>
++    <string name="settings_notification_button_shuffle">Aleatorio</string>
++    <string name="settings_notification_button_repeat">Repetir</string>
++</resources>
+diff -ruN a/app/src/main/res/values-es/strings_player_view.xml b/app/src/main/res/values-es/strings_player_view.xml
+--- a/app/src/main/res/values-es/strings_player_view.xml	1970-01-01 00:00:00.000000000 +0000
++++ b/app/src/main/res/values-es/strings_player_view.xml	2026-12-12 18:06:33.380328969 +0000
+@@ -0,0 +1,7 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="settings_player_view">Vista del reproductor</string>
++    <string name="settings_player_view_description">Diseño del reproductor completo</string>
++    <string name="settings_player_view_classic">Clásica</string>
++    <string name="settings_player_view_immersive">Inmersiva</string>
++</resources>
+diff -ruN a/app/src/main/res/values-es/strings_v16.xml b/app/src/main/res/values-es/strings_v16.xml
+--- a/app/src/main/res/values-es/strings_v16.xml	1970-01-01 00:00:00.000000000 +0000
++++ b/app/src/main/res/values-es/strings_v16.xml	2026-12-12 18:06:33.380581205 +0000
+@@ -0,0 +1,12 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="settings_glass_section">Cristal</string>
++    <string name="settings_glass_menu">Menú de cristal</string>
++    <string name="settings_glass_menu_description">Agrega un menú flotante de cristal en la vista inmersiva</string>
++    <string name="settings_queue_lock">Bloquear fila</string>
++    <string name="settings_queue_lock_description">Impide reordenar, quitar y vaciar canciones</string>
++    <string name="glass_menu_favorite">Favorito</string>
++    <string name="glass_menu_lyrics">Letra</string>
++    <string name="glass_menu_output">Salida de audio</string>
++    <string name="glass_menu_queue">Fila</string>
++</resources>
+diff -ruN a/app/src/main/res/values-es/strings_v18.xml b/app/src/main/res/values-es/strings_v18.xml
+--- a/app/src/main/res/values-es/strings_v18.xml	1970-01-01 00:00:00.000000000 +0000
++++ b/app/src/main/res/values-es/strings_v18.xml	2026-12-12 18:06:33.380729100 +0000
+@@ -0,0 +1,24 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="glass_menu_share">Compartir</string>
++    <string name="glass_menu_play">Reproducir</string>
++    <string name="glass_menu_add_queue">Añadir a la cola</string>
++    <string name="glass_menu_play_next">Siguiente</string>
++    <string name="glass_menu_add_playlist">Añadir a la lista</string>
++    <string name="glass_menu_go_album">Ir al álbum</string>
++    <string name="glass_menu_go_artist">Ir al artista</string>
++    <string name="glass_menu_more">Más opciones</string>
++    <string name="settings_glass_buttons">Botones de cristal</string>
++    <string name="settings_glass_buttons_description">Usa botones de cristal en la barra de la biblioteca</string>
++    <string name="settings_app_color">Color de la aplicación</string>
++    <string name="settings_app_color_description">Elige un color básico para toda la app</string>
++    <string name="settings_app_color_disabled">Apaga "Fondo según la portada" para elegir un color</string>
++    <string name="color_none">Predeterminado</string>
++    <string name="color_red">Rojo</string>
++    <string name="color_orange">Naranja</string>
++    <string name="color_yellow">Amarillo</string>
++    <string name="color_green">Verde</string>
++    <string name="color_blue">Azul</string>
++    <string name="color_purple">Morado</string>
++    <string name="color_pink">Rosa</string>
++</resources>
